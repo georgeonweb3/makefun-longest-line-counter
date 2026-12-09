@@ -43,8 +43,9 @@ const corpora = [
 ];
 
 const programs = [
-  ['entry (shipped)', join(here, 'main.mjs')],
+  ['entry (shipped hybrid)', join(here, 'main.mjs')],
   ['manual-loop variant', join(here, 'bench/manual-variant.mjs')],
+  ['indexOf-only variant', join(here, 'bench/indexof-variant.mjs')],
   ['whole-buffer variant', join(here, 'bench/wholebuffer-variant.mjs')],
   ['naive baseline', join(here, 'baseline.mjs')],
 ];
@@ -78,11 +79,14 @@ for (const [name, data] of corpora) {
   }
   if (outs.size !== 1) throw new Error(`output disagreement on ${name}: ${[...outs].join(' | ')}`);
   const med = times.map(median);
-  rows.push([name, ...med, med[3] / med[0], [...outs][0]]);
-  console.log(`${name}: entry ${med[0].toFixed(1)}ms, manual ${med[1].toFixed(1)}ms, whole-buffer ${med[2].toFixed(1)}ms, baseline ${med[3].toFixed(1)}ms -> ${(med[3] / med[0]).toFixed(2)}x vs baseline (answer ${[...outs][0]})`);
+  const base = med[med.length - 1];
+  rows.push([name, ...med, base / med[0], [...outs][0]]);
+  console.log(`${name}: ` + programs.map(([pn], pi) => `${pn} ${med[pi].toFixed(1)}ms`).join(', ') + ` -> ${(base / med[0]).toFixed(2)}x vs baseline (answer ${[...outs][0]})`);
 }
-console.log('\n| Corpus | entry (shipped) | manual-loop | whole-buffer | naive baseline | speedup vs baseline | answer |');
-console.log('|---|---:|---:|---:|---:|---:|---|');
-for (const [name, e, m, w, b, sp, ans] of rows) {
-  console.log(`| ${name} | ${e.toFixed(1)} ms | ${m.toFixed(1)} ms | ${w.toFixed(1)} ms | ${b.toFixed(1)} ms | ${sp.toFixed(2)}x | ${ans} |`);
+console.log('\n| Corpus | ' + programs.map(([pn]) => pn).join(' | ') + ' | speedup vs baseline | answer |');
+console.log('|---|' + programs.map(() => '---:').join('|') + '|---:|---|');
+for (const row of rows) {
+  const [name, ...rest] = row;
+  const ans = rest.pop(); const sp = rest.pop();
+  console.log(`| ${name} | ` + rest.map((v) => `${v.toFixed(1)} ms`).join(' | ') + ` | ${sp.toFixed(2)}x | ${ans} |`);
 }

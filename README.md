@@ -22,19 +22,19 @@ The naive counter decodes stdin as UTF-8, splits it into line strings, and measu
 `main.ts` pays neither cost:
 
 1. **Synchronous chunked reads** — `readSync(0)` into one reused 4 MiB buffer. No async stream machinery, no whole-input string, constant memory at any input size.
-2. **Native LF search** — `Buffer.indexOf` (a memchr-class native scan) finds each LF; megabytes of a giant line are skipped in native code and never touched by JS.
-3. **Length as distance** — a line's length is the distance between consecutive LFs, with a carry counter for lines spanning chunk boundaries. Zero allocations per line, O(1) state: current length, max, tie count.
+2. **Two scan strategies, chosen per chunk by LF density** — each chunk's first 8 KiB are sampled with a bounded native scan. LF-sparse chunks use `Buffer.indexOf` (a memchr-class native scan): a line's length is the distance between consecutive LFs, so megabytes of a giant line are skipped in native code and never touched by JS. LF-dense chunks (average line under ~48 bytes) use a tight per-byte loop over a `Uint8Array` view, because per-LF `indexOf` call overhead dominates when lines are a few bytes long. The benchmark below shows why neither strategy alone is enough: the manual loop is ~4× faster than `indexOf` on 4-byte and empty lines, and `indexOf` wins on giant lines.
+3. **O(1) state** — current line length (with a carry across chunk boundaries), max, tie count. Zero allocations per line.
 4. **One write** — a single `writeSync` of the answer line at EOF.
 
 Correctness is verified against an independent oracle (explicit per-line length materialization) on named edge cases — empty input, CRLF mixes, CR-only, NUL and all-bytes-0–255 input, 1 MiB single lines, chunk-spanning lines, UTF-8 multibyte — plus 1,200 fuzz cases (raw bytes, LF-biased soups, ASCII line soups): `node tests.mjs`.
 
 ## Benchmark
 
-Wall-clock medians of 5 fresh-process runs per program (`node bench.mjs`), corpus file on stdin, on a loaded shared VM (absolute times are inflated; the ranking is the signal). All four programs agreed on every answer.
+Wall-clock medians of 5 fresh-process runs per program (`node bench.mjs`), corpus file on stdin, on a loaded shared VM (absolute times are inflated; the ranking is the signal). All five programs agreed on every answer.
 
 BENCH_TABLE
 
-The losing variants stay in `bench/` so the design choice is reproducible: `manual-variant.mjs` (per-byte JS loop instead of native LF search) and `wholebuffer-variant.mjs` (one whole-input Buffer instead of chunked streaming). `baseline.mjs` is the naive decode-and-split counter the speedup column is measured against.
+The raced variants stay in `bench/` so the design choice is reproducible: `manual-variant.mjs` (per-byte JS loop only), `indexof-variant.mjs` (native LF search only — the first shipped version, before the hybrid), and `wholebuffer-variant.mjs` (one whole-input Buffer instead of chunked streaming). `baseline.mjs` is the naive decode-and-split counter the speedup column is measured against.
 
 ---
 

@@ -70,6 +70,8 @@ check('many tiny lines', B('a\n'.repeat(100000)));
 check('many empty lines', B('\n'.repeat(100000)));
 check('UTF-8 multibyte counts bytes', Buffer.from('héllo\nwörld!\n', 'utf8'), { baselineToo: false });
 check('line spanning chunk boundary', Buffer.concat([Buffer.alloc((4 << 20) - 10, 0x61), B('\n'), Buffer.alloc((4 << 20) + 5, 0x62), B('\n')]));
+check('dense-to-sparse density switch across chunks', Buffer.concat([B('b\n'.repeat(2200000)), Buffer.alloc(200000, 0x78), B('\n'), Buffer.alloc(50000, 0x7a)]));
+check('sparse-to-dense density switch across chunks', Buffer.concat([Buffer.alloc(5000000, 0x78), B('\n'), B('ab\n'.repeat(1500000))]));
 
 // Fuzz: random buffers + structured line soups. Baseline checked only on
 // ASCII-safe fuzz (its UTF-16 length diverges on multibyte by design).
