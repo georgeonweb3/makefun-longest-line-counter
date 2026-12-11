@@ -47,6 +47,8 @@ const programs = [
   ['manual-loop variant', join(here, 'bench/manual-variant.mjs')],
   ['indexOf-only variant', join(here, 'bench/indexof-variant.mjs')],
   ['whole-buffer variant', join(here, 'bench/wholebuffer-variant.mjs')],
+  ['whole-manual variant', join(here, 'bench/wholemanual-variant.mjs')],
+  ['swar variant', join(here, 'bench/swar-variant.mjs')],
   ['naive baseline', join(here, 'baseline.mjs')],
 ];
 

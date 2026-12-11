@@ -1,93 +1,76 @@
 // Fastest Longest-Line Counter — longest line length (bytes) + tie count.
 //
-// Spec (make.fun brief): read stdin (up to 64 MiB), print one line:
-// "<byte length of the longest line> <how many lines have that length>".
-// Lines end at LF; a trailing LF closes the last line without starting a
-// new empty one; empty input gives "0 0". Length is in bytes, so a CR
-// before an LF counts as part of the line, and a final line without an
-// LF still counts.
+// Spec (make.fun brief + rules): for each test case, read the text from
+// /input/<id>.in and write one line to /output/<id>.out: "<byte length
+// of the longest line> <how many lines have that length>". Lines end at
+// LF; a trailing LF closes the last line without starting a new empty
+// one; empty input gives "0 0". Length is in bytes, so a CR before an
+// LF counts as part of the line, and a final line without an LF still
+// counts. Hidden tests run ~60 bytes to ~7 MB, so startup cost and
+// per-byte cost at small sizes matter as much as peak throughput.
 //
-// Method (built to beat the naive decode+split baseline; see bench.mjs):
-//   1. Synchronous chunked reads from fd 0 into one reused buffer: no
-//      async stream machinery, no whole-input string, constant memory.
-//   2. Two scan strategies, chosen per chunk by LF density (sampled
-//      over the chunk's first 8 KiB, a bounded native scan):
-//        - LF-sparse chunks: Buffer.indexOf (native memchr) finds each
-//          LF; line length is the distance between LFs, so megabytes
-//          of a giant line are skipped in native code.
-//        - LF-dense chunks: a tight per-byte loop over a Uint8Array
-//          view, because per-LF indexOf call overhead dominates when
-//          lines are a few bytes long.
-//      Each strategy lives in its own small function so the JIT can
-//      optimize both hot loops independently (bench: keeping both in
-//      one large loop body cost ~1.5x).
-//   3. Zero allocations per line, O(1) state (current length, max,
-//      tie count), one stdout write at the end.
-import { readSync, writeSync } from 'node:fs';
+// Method (v4, raced in bench-race.mjs against indexOf-only, manual-loop,
+// whole-buffer and the naive baseline):
+//   1. One fs import, no setup allocations: enumerate the input
+//      directory, read each case file whole (bounded by the 64 MiB
+//      brief), scan it, write the answer file. When no input
+//      directory exists (local bench/tests), the same scan runs over
+//      stdin read whole and writes to stdout.
+//   2. The scan is a native memchr loop (Buffer.indexOf): line length
+//      is the distance between LFs, so line bodies are skipped in
+//      native code and the JIT sees one hot loop.
+//   3. One probe routes LF-dense buffers (first LF within 12 bytes:
+//      tiny or empty lines, where per-LF indexOf call overhead
+//      dominates) to a plain per-byte loop over a Uint8Array view.
+//   4. Zero allocations per line, O(1) state, one write per case.
+import { readdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 
 const LF = 10;
-const buf = Buffer.allocUnsafe(4 * 1024 * 1024);
-const view = new Uint8Array(buf.buffer, buf.byteOffset, buf.length);
 
-let max = -1; // -1 => no line seen yet (empty input prints "0 0")
-let ties = 0;
-let cur = 0; // length of the line currently being accumulated
-
-function denseChunk(n) {
-  let m = max, t = ties, c = cur;
-  for (let i = 0; i < n; i++) {
-    if (view[i] === LF) {
-      if (c > m) { m = c; t = 1; }
-      else if (c === m) { t++; }
-      c = 0;
-    } else {
-      c++;
+function scan(buf) {
+  const n = buf.length;
+  let max = -1, ties = 0;
+  const first = buf.indexOf(LF, 0);
+  if (first !== -1 && first < 12) {
+    const view = new Uint8Array(buf.buffer, buf.byteOffset, n);
+    let cur = 0;
+    for (let i = 0; i < n; i++) {
+      if (view[i] === LF) {
+        if (cur > max) { max = cur; ties = 1; } else if (cur === max) ties++;
+        cur = 0;
+      } else cur++;
+    }
+    if (cur > 0) { if (cur > max) { max = cur; ties = 1; } else if (cur === max) ties++; }
+  } else {
+    let start = 0;
+    let idx = first;
+    while (idx !== -1) {
+      const len = idx - start;
+      if (len > max) { max = len; ties = 1; } else if (len === max) ties++;
+      start = idx + 1;
+      idx = buf.indexOf(LF, start);
+    }
+    if (start < n) {
+      const len = n - start;
+      if (len > max) { max = len; ties = 1; } else if (len === max) ties++;
     }
   }
-  max = m; ties = t; cur = c;
+  return `${max === -1 ? 0 : max} ${ties}\n`;
 }
 
-function sparseChunk(chunk, n) {
-  let m = max, t = ties, c = cur;
-  let start = 0;
-  let idx;
-  while ((idx = chunk.indexOf(LF, start)) !== -1) {
-    const len = c + (idx - start);
-    if (len > m) { m = len; t = 1; }
-    else if (len === m) { t++; }
-    c = 0;
-    start = idx + 1;
+const inDir = process.env.MAKEFUN_INPUT_DIR || '/input';
+const outDir = process.env.MAKEFUN_OUTPUT_DIR || '/output';
+let files = null;
+try {
+  files = readdirSync(inDir).filter((f) => f.endsWith('.in'));
+} catch {
+  files = null;
+}
+if (files !== null && files.length > 0) {
+  for (const f of files) {
+    const answer = scan(readFileSync(`${inDir}/${f}`));
+    writeFileSync(`${outDir}/${f.slice(0, -3)}.out`, answer);
   }
-  cur = c + (n - start);
-  max = m; ties = t;
+} else {
+  writeSync(1, scan(readFileSync(0)));
 }
-
-function isDense(chunk, n) {
-  const sampleEnd = n < 8192 ? n : 8192;
-  let lfCount = 0;
-  for (let s = 0; ;) {
-    const i = chunk.indexOf(LF, s);
-    if (i === -1 || i >= sampleEnd) break;
-    lfCount++;
-    s = i + 1;
-  }
-  return lfCount > 0 && sampleEnd / lfCount < 48;
-}
-
-for (;;) {
-  const n = readSync(0, buf, 0, buf.length, null);
-  if (n === 0) break;
-  const chunk = n === buf.length ? buf : buf.subarray(0, n);
-  if (isDense(chunk, n)) denseChunk(n);
-  else sparseChunk(chunk, n);
-}
-
-// A final line with no closing LF counts (cur > 0). A trailing LF
-// already closed its line above, leaving cur at 0, so nothing is added;
-// empty input keeps max at -1 and prints "0 0".
-if (cur > 0) {
-  if (cur > max) { max = cur; ties = 1; }
-  else if (cur === max) { ties++; }
-}
-
-writeSync(1, `${max === -1 ? 0 : max} ${ties}\n`);
